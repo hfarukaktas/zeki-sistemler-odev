@@ -1,0 +1,53 @@
+# =============================================================================
+# GES Kısa Dönemli Üretim Tahmini — Veritabanı altyapısı
+#
+#   docker compose up -d                     # TimescaleDB (PostgreSQL 16)
+#   docker compose --profile tools up -d     # + Adminer web arayüzü (http://localhost:8080)
+#   docker compose down                      # durdur (veriler ges_pgdata biriminde kalır)
+#   docker compose down -v                   # durdur ve TÜM verileri sil
+#
+# İlk açılışta (boş veri biriminde) sql/schema.sql otomatik uygulanır.
+# Birim zaten doluysa şemayı elle uygulamak için:  python -m src.db.database --init
+# =============================================================================
+name: ges-solar-forecasting
+
+services:
+  timescaledb:
+    image: timescale/timescaledb:2.32.2-pg16
+    container_name: ges-timescaledb
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ges_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ges_password}
+      POSTGRES_DB: ${POSTGRES_DB:-ges_db}
+      TZ: ${APP_TIMEZONE:-Europe/Istanbul}
+      TIMESCALEDB_TELEMETRY: "off"
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - ges_pgdata:/var/lib/postgresql/data
+      # 100_ öneki, imajın kendi 000_/001_ TimescaleDB kurulum betiklerinden sonra çalışmasını sağlar
+      - ./sql/schema.sql:/docker-entrypoint-initdb.d/100_ges_schema.sql:ro
+    shm_size: 256mb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+
+  adminer:
+    image: adminer:6.3.1
+    container_name: ges-adminer
+    profiles: ["tools"]
+    restart: unless-stopped
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    environment:
+      ADMINER_DEFAULT_SERVER: timescaledb
+    ports:
+      - "${ADMINER_PORT:-8080}:8080"
+
+volumes:
+  ges_pgdata:
