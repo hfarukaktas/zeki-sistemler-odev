@@ -11,6 +11,8 @@ Komut satırı kullanımı (proje kökünden):
 from __future__ import annotations
 
 import argparse
+import gzip
+import io
 import json
 import logging
 import time
@@ -28,8 +30,8 @@ import psycopg2
 from psycopg2 import sql as pgsql
 from psycopg2.extensions import AsIs, Boolean, Float, register_adapter
 from psycopg2.extras import Json, execute_values
-from sqlalchemy import create_engine, text
-from sqlalchemy.engine import URL, Engine
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.engine import URL, Engine, make_url
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.config import MW_TO_KW, PLANT_CATALOG, SCHEMA_PATH, PlantConfig, settings
@@ -105,8 +107,15 @@ register_adapter(np.bool_, lambda value: Boolean(bool(value)))
 # Bağlantı yönetimi
 # --------------------------------------------------------------------------- #
 def build_database_url() -> URL:
-    """SQLAlchemy bağlantı URL'si (parola güvenli biçimde kodlanır)."""
+    """SQLAlchemy bağlantı URL'si (parola güvenli biçimde kodlanır).
+
+    ``DATABASE_URL`` verilmişse (ör. Neon) o adres kullanılır; ``postgres://`` /
+    ``postgresql://`` şemaları psycopg2 sürücüsüne çevrilir, ``sslmode=require`` gibi
+    sorgu parametreleri korunur.
+    """
     db = settings.db
+    if db.url:
+        return make_url(db.url).set(drivername="postgresql+psycopg2")
     return URL.create(
         drivername="postgresql+psycopg2",
         username=db.user,
@@ -118,23 +127,56 @@ def build_database_url() -> URL:
 
 
 def _connect_args() -> dict[str, Any]:
-    return {
+    args: dict[str, Any] = {
         "connect_timeout": settings.db.connect_timeout,
-        "options": f"-c timezone={settings.app_timezone}",
         "application_name": "ges-solar-forecasting",
     }
+    if not settings.db.url:
+        # Yerel sunucu: saat dilimi bağlantı açılırken ayarlanır.
+        # Bulut adreslerinde (ör. Neon havuzlu bağlantı) 'options' başlangıç parametresi
+        # reddedilebildiği için saat dilimi bağlantı açıldıktan sonra ayarlanır (_set_session_timezone).
+        args["options"] = f"-c timezone={settings.app_timezone}"
+    return args
+
+
+def _set_session_timezone(dbapi_conn: Any, *_: Any) -> None:
+    """Yeni açılan bağlantıda oturum saat dilimini uygulama saat dilimine çeker."""
+    with dbapi_conn.cursor() as cur:
+        cur.execute("SELECT set_config('TimeZone', %s, false)", (settings.app_timezone,))
+    dbapi_conn.commit()
+
+
+def _raw_connect() -> Any:
+    """Havuz dışı ham psycopg2 bağlantısı (şema kurulumu ve yedek yükleme için)."""
+    db = settings.db
+    if db.url:
+        dsn = make_url(db.url).set(drivername="postgresql").render_as_string(hide_password=False)
+        conn = psycopg2.connect(dsn, **_connect_args())
+        _set_session_timezone(conn)
+        return conn
+    return psycopg2.connect(
+        host=db.host,
+        port=db.port,
+        user=db.user,
+        password=db.password,
+        dbname=db.name,
+        **_connect_args(),
+    )
 
 
 @lru_cache(maxsize=1)
 def get_engine() -> Engine:
     """Süreç başına tek, havuzlu SQLAlchemy motoru."""
-    return create_engine(
+    engine = create_engine(
         build_database_url(),
         pool_pre_ping=True,
         pool_size=5,
         max_overflow=10,
         connect_args=_connect_args(),
     )
+    if settings.db.url:
+        event.listen(engine, "connect", _set_session_timezone)
+    return engine
 
 
 def dispose_engine() -> None:
@@ -219,15 +261,9 @@ def init_schema(schema_path: Path | str = SCHEMA_PATH) -> list[str]:
     transaction içinde çalıştırdığı için şema ya tamamen uygulanır ya hiç uygulanmaz.
     """
     sql_text = Path(schema_path).read_text(encoding="utf-8")
-    db = settings.db
-    conn = psycopg2.connect(
-        host=db.host,
-        port=db.port,
-        user=db.user,
-        password=db.password,
-        dbname=db.name,
-        **_connect_args(),
-    )
+    if not settings.use_timescaledb:
+        sql_text = "SET ges.skip_timescaledb = 'on';\n" + sql_text
+    conn = _raw_connect()
     try:
         conn.autocommit = True
         with conn.cursor() as cur:
@@ -240,6 +276,52 @@ def init_schema(schema_path: Path | str = SCHEMA_PATH) -> list[str]:
         # Tekrar çalıştırmadaki 'already exists, skipping' bildirimleri beklenen durumdur.
         logger.log(logging.DEBUG if "already" in notice else logging.INFO, notice)
     return notices
+
+
+def restore_snapshot(path: Path | str) -> dict[str, int]:
+    """``pg_dump --data-only`` yedeğini (``.sql`` veya ``.sql.gz``) ``psql`` gerektirmeden yükler.
+
+    Hazır yedek (``data/ges_db_snapshot.sql.gz``) önce tüm tabloları boşaltır, sonra veriyi
+    ve eğitim sonuçlarını yazar; bu yüzden hedef veritabanındaki mevcut veri silinir.
+    Tamamı tek transaction'dır: hata olursa hiçbir şey değişmez. Tablo başına satır sayısı döner.
+    """
+    path = Path(path)
+    opener = gzip.open if path.suffix == ".gz" else open
+    copied: dict[str, int] = {}
+    conn = _raw_connect()
+    try:
+        with conn.cursor() as cur, opener(path, "rt", encoding="utf-8") as fh:
+            pending: list[str] = []
+            for line in fh:
+                stripped = line.strip()
+                if not pending:
+                    # Yorumlar ve psql meta-komutları (\restrict, \unrestrict) atlanır.
+                    if not stripped or stripped.startswith("--") or stripped.startswith("\\"):
+                        continue
+                    if stripped.startswith("COPY ") and stripped.endswith("FROM stdin;"):
+                        buffer = io.StringIO()
+                        for data_line in fh:
+                            if data_line.rstrip("\r\n") == "\\.":
+                                break
+                            buffer.write(data_line)
+                        buffer.seek(0)
+                        cur.copy_expert(stripped[:-1], buffer)
+                        copied[stripped.split()[1]] = cur.rowcount
+                        continue
+                pending.append(line)
+                if stripped.endswith(";"):
+                    cur.execute("".join(pending))
+                    pending.clear()
+            if "".join(pending).strip():
+                raise ValueError(f"Yedek dosyası yarım bir SQL ifadesiyle bitiyor: {path}")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    timescale_enabled.cache_clear()
+    return copied
 
 
 # --------------------------------------------------------------------------- #
@@ -944,7 +1026,8 @@ def _print_status() -> None:
     ts_info = status["timescaledb_version"] or "yok (düz PostgreSQL modu)"
     print(
         f"[OK] {status['host']}:{status['port']}/{status['database']} | "
-        f"PostgreSQL {status['server_version']} | TimescaleDB {ts_info} | {status['latency_ms']} ms"
+        f"PostgreSQL {status['server_version']} | TimescaleDB {ts_info} | {status['latency_ms']} ms | "
+        f"ayar kaynağı: {settings.db.source}"
     )
     print(table_row_counts().to_string(index=False))
 
@@ -956,11 +1039,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--init", action="store_true", help="sql/schema.sql dosyasını uygula (idempotent)")
     parser.add_argument("--seed-plants", action="store_true",
                         help="config.PLANT_CATALOG santrallerini plants tablosuna yaz")
+    parser.add_argument("--restore", type=Path, metavar="YEDEK",
+                        help="Hazır yedeği yükle (ör. data/ges_db_snapshot.sql.gz); mevcut veriyi SİLER ve yerine yazar")
     parser.add_argument("--status", action="store_true", help="Bağlantı ve tablo durumunu göster")
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    if not (args.init or args.seed_plants or args.status):
+    if not (args.init or args.seed_plants or args.restore or args.status):
         args.status = True
 
     try:
@@ -973,9 +1058,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.seed_plants:
             ids = seed_plant_catalog()
             print("[OK] Santraller: " + ", ".join(f"{code}={pid}" for code, pid in ids.items()))
+        if args.restore:
+            print(f"Yedek yükleniyor: {args.restore} (internet hızına göre 1-2 dakika sürebilir)…")
+            copied = restore_snapshot(args.restore)
+            print(f"[OK] Yedek yüklendi: {sum(copied.values()):,} satır, {len(copied)} tablo.")
         if args.status:
             _print_status()
-    except (ConnectionError, SQLAlchemyError, psycopg2.Error) as exc:
+    except (ConnectionError, SQLAlchemyError, psycopg2.Error, OSError, ValueError) as exc:
         print(f"[HATA] {exc}")
         return 1
     return 0

@@ -3,16 +3,23 @@
 Tüm ayarlar ortam değişkenlerinden ya da proje kökündeki ``.env`` dosyasından
 okunur (bkz. ``.env.example``). Diğer modüller ayarlara yalnızca buradaki
 ``settings`` nesnesi ve sabitler üzerinden erişir.
+
+Veritabanı bağlantısı şu öncelikle belirlenir:
+1. Streamlit içinde çalışılıyorsa ``st.secrets["DATABASE_URL"]`` (Streamlit Community Cloud),
+2. ``DATABASE_URL`` ortam değişkeni (ör. Neon: ``postgresql://...?sslmode=require``),
+3. ``POSTGRES_HOST`` / ``POSTGRES_PORT`` / ... değişkenleri (yerel kurulum, varsayılan).
 """
 
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
 from dotenv import load_dotenv
+from sqlalchemy.engine import make_url
 
 # --------------------------------------------------------------------------- #
 # Dizinler
@@ -158,6 +165,10 @@ class DatabaseSettings:
     password: str
     name: str
     connect_timeout: int
+    # Tek satırlık bağlantı adresi (DATABASE_URL). Doluysa host/port/user/name bu adresten
+    # türetilir ve sslmode gibi sorgu parametreleri olduğu gibi sürücüye iletilir.
+    url: str | None = None
+    source: str = "POSTGRES_*"  # "st.secrets" | "DATABASE_URL" | "POSTGRES_*"
 
 
 @dataclass(frozen=True)
@@ -169,10 +180,70 @@ class Settings:
     default_plant_code: str
     etl_start_date: str
     etl_end_date: str
+    use_timescaledb: bool = True  # USE_TIMESCALEDB=0: şema TimescaleDB'yi hiç etkinleştirmez
 
     @property
     def default_plant(self) -> PlantConfig:
         return PLANT_CATALOG[self.default_plant_code]
+
+
+def _streamlit_secret(name: str) -> str | None:
+    """Streamlit uygulaması içinde çalışılıyorsa ``st.secrets[name]`` değerini döndürür.
+
+    Komut satırı araçları (ETL, eğitim, ``src.db.database``) Streamlit'i yüklemez; bu
+    durumda ve ``secrets.toml`` hiç yoksa ``None`` döner, yerel ayarlar kullanılır.
+    """
+    if "streamlit" not in sys.modules:
+        return None
+    try:
+        import streamlit as st
+
+        value = st.secrets.get(name)
+    except Exception:  # secrets.toml yok ya da okunamadı: yerel ayarlara geri dön
+        return None
+    return str(value).strip() if value else None
+
+
+def _database_url() -> tuple[str | None, str]:
+    """Tek satırlık bağlantı adresini ve kaynağını döndürür (yoksa ``None``)."""
+    secret = _streamlit_secret("DATABASE_URL")
+    if secret:
+        return secret, "st.secrets"
+    env_value = os.getenv("DATABASE_URL")
+    if env_value and env_value.strip():
+        return env_value.strip(), "DATABASE_URL"
+    return None, "POSTGRES_*"
+
+
+def _database_settings() -> DatabaseSettings:
+    url, source = _database_url()
+    if url is None:
+        return DatabaseSettings(
+            host=_env_str("POSTGRES_HOST", "localhost"),
+            port=_env_int("POSTGRES_PORT", 5432),
+            user=_env_str("POSTGRES_USER", "ges_user"),
+            password=_env_str("POSTGRES_PASSWORD", "ges_password"),
+            name=_env_str("POSTGRES_DB", "ges_db"),
+            connect_timeout=_env_int("POSTGRES_CONNECT_TIMEOUT", 5),
+        )
+    try:
+        parsed = make_url(url)
+    except Exception as exc:
+        raise ValueError(f"DATABASE_URL okunamadı ({source}): adres 'postgresql://kullanici:parola@sunucu/veritabani' "
+                         "biçiminde olmalı.") from exc
+    if not parsed.drivername.startswith("postgres"):
+        raise ValueError(f"DATABASE_URL bir PostgreSQL adresi olmalı ({source}), alınan şema: {parsed.drivername!r}")
+    return DatabaseSettings(
+        host=parsed.host or "localhost",
+        port=parsed.port or 5432,
+        user=parsed.username or "",
+        password=parsed.password or "",
+        name=parsed.database or "",
+        # Bulut veritabanları (ör. Neon) boştayken uykuya geçer; ilk bağlantı birkaç saniye sürebilir.
+        connect_timeout=_env_int("POSTGRES_CONNECT_TIMEOUT", 15),
+        url=url,
+        source=source,
+    )
 
 
 def load_settings() -> Settings:
@@ -190,20 +261,14 @@ def load_settings() -> Settings:
         raise ValueError("ETL_END_DATE, ETL_START_DATE'ten sonra olmalı.")
 
     return Settings(
-        db=DatabaseSettings(
-            host=_env_str("POSTGRES_HOST", "localhost"),
-            port=_env_int("POSTGRES_PORT", 5432),
-            user=_env_str("POSTGRES_USER", "ges_user"),
-            password=_env_str("POSTGRES_PASSWORD", "ges_password"),
-            name=_env_str("POSTGRES_DB", "ges_db"),
-            connect_timeout=_env_int("POSTGRES_CONNECT_TIMEOUT", 5),
-        ),
+        db=_database_settings(),
         app_timezone=_env_str("APP_TIMEZONE", "Europe/Istanbul"),
         log_level=_env_str("LOG_LEVEL", "INFO").upper(),
         random_seed=_env_int("RANDOM_SEED", 42),
         default_plant_code=default_plant_code,
         etl_start_date=etl_start,
         etl_end_date=etl_end,
+        use_timescaledb=_env_str("USE_TIMESCALEDB", "1").lower() not in {"0", "false", "no", "off", "hayir", "hayır"},
     )
 
 

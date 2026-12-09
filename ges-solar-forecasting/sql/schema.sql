@@ -18,7 +18,10 @@
 -- -----------------------------------------------------------------------------
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'timescaledb') THEN
+    -- init_schema(), USE_TIMESCALEDB=0 verildiğinde bu oturum ayarını 'on' yapar.
+    IF current_setting('ges.skip_timescaledb', true) = 'on' THEN
+        RAISE NOTICE 'TimescaleDB kapatıldı (USE_TIMESCALEDB=0); düz PostgreSQL tabloları kullanılacak.';
+    ELSIF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'timescaledb') THEN
         BEGIN
             CREATE EXTENSION IF NOT EXISTS timescaledb;
         EXCEPTION WHEN OTHERS THEN
@@ -266,16 +269,23 @@ COMMENT ON COLUMN prediction_logs.mode IS 'manual: kullanıcı girdili simülasy
 -- -----------------------------------------------------------------------------
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') THEN
-        PERFORM create_hypertable('weather_measurements', by_range('ts', INTERVAL '30 days'),
-                                  create_default_indexes => FALSE, if_not_exists => TRUE,
-                                  migrate_data => TRUE);
-        PERFORM create_hypertable('power_generation', by_range('ts', INTERVAL '30 days'),
-                                  create_default_indexes => FALSE, if_not_exists => TRUE,
-                                  migrate_data => TRUE);
-        PERFORM create_hypertable('model_predictions', by_range('ts', INTERVAL '30 days'),
-                                  create_default_indexes => FALSE, if_not_exists => TRUE,
-                                  migrate_data => TRUE);
+    IF current_setting('ges.skip_timescaledb', true) IS DISTINCT FROM 'on'
+       AND EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') THEN
+        -- Dönüşüm başarısız olursa (ör. eski TimescaleDB sürümünde by_range yok) üç tablo
+        -- birlikte düz PostgreSQL tablosu olarak kalır; şemanın geri kalanı yine uygulanır.
+        BEGIN
+            PERFORM create_hypertable('weather_measurements', by_range('ts', INTERVAL '30 days'),
+                                      create_default_indexes => FALSE, if_not_exists => TRUE,
+                                      migrate_data => TRUE);
+            PERFORM create_hypertable('power_generation', by_range('ts', INTERVAL '30 days'),
+                                      create_default_indexes => FALSE, if_not_exists => TRUE,
+                                      migrate_data => TRUE);
+            PERFORM create_hypertable('model_predictions', by_range('ts', INTERVAL '30 days'),
+                                      create_default_indexes => FALSE, if_not_exists => TRUE,
+                                      migrate_data => TRUE);
+        EXCEPTION WHEN OTHERS THEN
+            RAISE NOTICE 'Hypertable dönüşümü yapılamadı (%); tablolar düz PostgreSQL tablosu olarak kalıyor.', SQLERRM;
+        END;
     END IF;
 END
 $$;

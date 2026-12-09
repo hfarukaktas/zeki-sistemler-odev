@@ -10,8 +10,11 @@ venv/
 .env
 .streamlit/secrets.toml
 
-# Üretilen çıktılar (model dosyaları, SHAP görselleri)
-artifacts/
+# Not: artifacts/ (eğitilmiş modeller, SHAP grafikleri, raporlar; ~2 MB) bilerek
+# depoya dahildir: Streamlit Community Cloud modelleri buradan yükler.
+
+# Office'in açık dosya kilitleri
+~$*
 
 # Elle indirilen ham veri (ör. Kaggle CSV'leri) — veritabanına ETL ile aktarılır
 data/raw/

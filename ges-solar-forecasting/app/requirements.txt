@@ -1,0 +1,32 @@
+# Streamlit Community Cloud bağımlılıkları (yalnızca arayüzün çalışması için gerekenler).
+#
+# Community Cloud bağımlılık dosyasını önce giriş dosyasının (app/streamlit_app.py)
+# klasöründe aradığı için bu dosya otomatik kullanılır. Yerel geliştirme, ETL ve
+# eğitim için proje kökündeki requirements.txt geçerlidir.
+#
+# Sürümler, artifacts/ altındaki modellerin eğitildiği ortamla aynıdır.
+# xgboost-cpu: NCCL/CUDA içermeyen resmi XGBoost paketi (içe aktarma adı yine "xgboost").
+#
+# torch yalnızca CPU sürümüdür (CUDA paketleri indirilmez). PyTorch'un CPU deposundaki
+# wheel dosyası doğrudan adresiyle verilir: "--extra-index-url .../whl/cpu" satırı
+# Community Cloud'un önce denediği uv ile çözülemiyor (uv, requests gibi paketleri de
+# yalnızca PyTorch deposunda arıyor). Doğrudan adres hem uv hem pip ile çalışır.
+# Python sürümü Community Cloud'da "Advanced settings" içinden seçilir (önerilen: 3.13).
+
+streamlit==1.45.1
+numpy==2.1.3
+pandas==2.2.3
+scipy==1.15.3
+plotly==5.24.1
+SQLAlchemy==2.0.39
+psycopg2-binary==2.9.11
+python-dotenv==1.1.0
+requests==2.32.3
+scikit-learn==1.6.1
+statsmodels==0.14.4
+xgboost-cpu==3.0.5
+torch @ https://download.pytorch.org/whl/cpu/torch-2.11.0%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl ; python_version == "3.13"
+torch @ https://download.pytorch.org/whl/cpu/torch-2.11.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl ; python_version == "3.12"
+torch @ https://download.pytorch.org/whl/cpu/torch-2.11.0%2Bcpu-cp311-cp311-manylinux_2_28_x86_64.whl ; python_version == "3.11"
+joblib==1.4.2
+Jinja2==3.1.6

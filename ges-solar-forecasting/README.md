@@ -63,30 +63,47 @@ kullanın (Adminer: http://localhost:8080).
 
 ### 3b. Veritabanı: Yerel PostgreSQL (Docker olmadan)
 
-PostgreSQL 16 kurulu bir makinede kullanıcıyı ve veritabanını oluşturun:
+macOS'te Homebrew ile kurup kullanıcıyı ve veritabanını oluşturun:
 
 ```bash
-psql -U postgres -c "CREATE ROLE ges_user LOGIN PASSWORD 'ges_password';"
-psql -U postgres -c "CREATE DATABASE ges_db OWNER ges_user;"
+brew install postgresql@16
+brew services start postgresql@16
+export PATH="$(brew --prefix)/opt/postgresql@16/bin:$PATH"   # paket keg-only olduğu için psql PATH'te değildir
+psql postgres -c "CREATE ROLE ges_user LOGIN PASSWORD 'ges_password';"
+psql postgres -c "CREATE DATABASE ges_db OWNER ges_user;"
 ```
 
-macOS'te PostgreSQL'i Homebrew ile kurabilirsiniz: `brew install postgresql@16 && brew services start postgresql@16`.
+Homebrew kurulumunda yönetici rolü macOS kullanıcı adınızdır, `postgres` rolü yoktur; bu yüzden komutlar `-U`
+olmadan çalıştırılır. Linux veya Windows kurulumlarında aynı iki komutu `psql -U postgres -c "..."` biçiminde
+çalıştırın.
+
 TimescaleDB eklentisi yoksa şema otomatik olarak düz PostgreSQL tablolarıyla kurulur. Bu durumda zaman
 kümeleme `date_trunc` ile yapılır ve tüm özellikler çalışmaya devam eder.
 
-### 4. Şemayı uygula ve santralleri ekle
+### 4. Şemayı uygula ve hazır veritabanı yedeğini yükle (eğitim gerekmez)
+
+Proje, raporda ve sunumda kullanılan eğitilmiş modellerle (`artifacts/`) ve bunlara ait veritabanı yedeğiyle
+(`data/ges_db_snapshot.sql.gz`) birlikte gelir. Yedekte 4 santralin 2024–2025 saatlik hava ve üretim verisi ile
+4 modelin eğitim kayıtları, tahminleri, metrikleri ve öznitelik önemleri bulunur.
 
 ```bash
-python -m src.db.database --wait 60 --init --seed-plants --status
+python -m src.db.database --wait 60 --init --status
+gunzip -c data/ges_db_snapshot.sql.gz | psql -1 -v ON_ERROR_STOP=1 -q -o /dev/null -h localhost -U ges_user -d ges_db
 ```
 
-Komut idempotenttir, tekrar çalıştırılması güvenlidir.
+Yedek yüklenmeden önce tablolar boşaltılır; komut tekrar çalıştırılabilir. Docker kullanıyorsanız ikinci komut
+`gunzip -c data/ges_db_snapshot.sql.gz | docker compose exec -T timescaledb psql -1 -v ON_ERROR_STOP=1 -q -o /dev/null -U ges_user -d ges_db`
+biçimindedir. Yükleme bittikten sonra doğrudan 7. adıma geçin; 5. ve 6. adımlar yalnızca veriyi ve modelleri
+sıfırdan üretmek içindir.
 
 ## Çalıştırma
 
-### 5. ETL: meteoroloji verisini çek, üretimi hesapla, veritabanına yaz (~10 sn)
+### 5. (Opsiyonel) ETL: meteoroloji verisini çek, üretimi hesapla, veritabanına yaz (~10 sn)
+
+Önce santralleri ekleyin, ardından veriyi çekin:
 
 ```bash
+python -m src.db.database --seed-plants
 python -m src.etl.fetch_and_load --plant karapinar --start 2024-01-01 --end 2025-12-31
 ```
 
@@ -95,13 +112,14 @@ performans oranı kontrolleri. Diğer lokasyonlar için `--plant ankara_polatli 
 `--all-plants` kullanın. Kaggle "Solar Power Generation Data" CSV'lerini aktarmak isterseniz (opsiyonel):
 `python -m src.etl.fetch_and_load --kaggle-dir data/raw/kaggle --kaggle-plant 1`.
 
-### 6. Model eğitimi: 4 model, tahminler ve metrikler veritabanına (~8 dk)
+### 6. (Opsiyonel) Model eğitimi: 4 model, tahminler ve metrikler veritabanına (~8 dk)
 
 ```bash
 python -m src.models.train_all --plant karapinar
 ```
 
-Eğitilen modeller, ölçekleyiciler, SHAP değerleri ve grafikler `artifacts/` klasörüne kaydedilir. Sonunda
+Eğitilen modeller, ölçekleyiciler, SHAP değerleri ve grafikler `artifacts/` klasörüne, mevcut dosyaların
+üzerine kaydedilir. Sonunda
 test seti karşılaştırma tablosu yazdırılır. Hızlı bir deneme için `--quick`, yalnızca bazı modeller için
 `--models xgboost gru` kullanın.
 
@@ -113,6 +131,10 @@ python -m streamlit run app/streamlit_app.py
 
 Tarayıcıda http://localhost:8501 adresini açın.
 
+**Bulutta yayın (kurulumsuz link):** Uygulama Streamlit Community Cloud + Neon (bulut PostgreSQL) üzerinde
+yayınlanabilir. Adımlar `docs/DEPLOY_GUIDE.md` içindedir. Bağlantı tek satırlık `DATABASE_URL` ile (ortam
+değişkeni veya Streamlit `st.secrets`) verilir; verilmezse yukarıdaki yerel ayarlar kullanılır.
+
 ### 8. Proje özeti notebook'u (opsiyonel)
 
 ```bash
@@ -120,7 +142,7 @@ python -m jupyter notebook notebooks/ges_proje_ozeti.ipynb
 ```
 
 Veri özeti, model karşılaştırması, SHAP ve canlı tahmin adımlarını hücre hücre gösterir. Notebook
-çıktılarıyla kaydedilmiştir; yeniden çalıştırmak için 4–6. adımların tamamlanmış olması gerekir.
+çıktılarıyla kaydedilmiştir; yeniden çalıştırmak için 4. adımın (veya 5–6. adımların) tamamlanmış olması gerekir.
 
 ## Klasör yapısı
 
@@ -138,11 +160,14 @@ ges-solar-forecasting/
 │   ├── features/engineering.py Öznitelikler ve kronolojik %70/%15/%15 bölme
 │   └── models/                 metrics, arima_model, xgboost_model, rnn_models, inference, train_all
 ├── app/streamlit_app.py        5 sekmeli arayüz
+├── app/requirements.txt        Streamlit Community Cloud paket listesi (CPU-only, sade)
 ├── notebooks/ges_proje_ozeti.ipynb  Hücre hücre proje özeti
+├── data/ges_db_snapshot.sql.gz Hazır veritabanı yedeği (veri + eğitim sonuçları)
 ├── docs/
 │   ├── er_diagram.md           Mermaid ER diyagramı
+│   ├── DEPLOY_GUIDE.md         Bulutta canlı yayın: Neon + Streamlit Community Cloud
 │   └── academic_report_draft.md
-└── artifacts/                  Eğitimle oluşur: modeller, SHAP, grafikler, raporlar
+└── artifacts/                  Eğitilmiş modeller, SHAP, grafikler, raporlar (depoda; train_all yeniden üretir)
 ```
 
 ## Sorun giderme
