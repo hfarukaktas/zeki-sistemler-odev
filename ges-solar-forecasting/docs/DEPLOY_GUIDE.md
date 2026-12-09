@@ -61,15 +61,15 @@ Bu komut sırasıyla şunları yapar:
 
 ```text
 [OK] Şema uygulandı (TimescaleDB modu).
-[OK] Yedek yüklendi: 161,462 satır, 8 tablo.
+[OK] Yedek yüklendi: 224,780 satır, 8 tablo.
           table_name  row_count ...
               plants          4
 weather_measurements      70176
     power_generation      70176
-          model_runs          4
-   model_predictions      20996
-  evaluation_metrics         12
- feature_importances         94
+          model_runs         16
+   model_predictions      83984
+  evaluation_metrics         48
+ feature_importances        376
      prediction_logs          0
 ```
 

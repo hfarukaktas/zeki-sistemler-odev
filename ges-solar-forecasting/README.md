@@ -84,7 +84,8 @@ kümeleme `date_trunc` ile yapılır ve tüm özellikler çalışmaya devam eder
 
 Proje, raporda ve sunumda kullanılan eğitilmiş modellerle (`artifacts/`) ve bunlara ait veritabanı yedeğiyle
 (`data/ges_db_snapshot.sql.gz`) birlikte gelir. Yedekte 4 santralin 2024–2025 saatlik hava ve üretim verisi ile
-4 modelin eğitim kayıtları, tahminleri, metrikleri ve öznitelik önemleri bulunur.
+her santral için 4 modelin (toplam 16 koşu) eğitim kayıtları, tahminleri, metrikleri ve öznitelik önemleri bulunur.
+Raporda ve sunumda kullanılan Konya Karapınar sonuçları bu koşuların arasındadır (run_id 9, 10, 13, 14).
 
 ```bash
 python -m src.db.database --wait 60 --init --status

@@ -1,0 +1,112 @@
+{
+  "plant_code": "antalya",
+  "plant_id": 9,
+  "created_at": "2026-12-09T16:32:32.085385+00:00",
+  "dataset_meta": "artifacts/models/antalya/dataset_meta.json",
+  "models": {
+    "SARIMAX": {
+      "run_id": 19,
+      "model_family": "statistical",
+      "artifact_path": "artifacts/models/antalya/sarimax.joblib",
+      "feature_names": [
+        "shortwave_radiation",
+        "direct_normal_irradiance",
+        "diffuse_radiation",
+        "temperature_2m",
+        "cloud_cover",
+        "cos_zenith"
+      ]
+    },
+    "XGBoost": {
+      "run_id": 20,
+      "model_family": "tree_ensemble",
+      "artifact_path": "artifacts/models/antalya/xgboost.json",
+      "feature_names": [
+        "shortwave_radiation",
+        "direct_normal_irradiance",
+        "diffuse_radiation",
+        "temperature_2m",
+        "relative_humidity",
+        "cloud_cover",
+        "wind_speed",
+        "cos_zenith",
+        "extraterrestrial_horizontal",
+        "clearness_index",
+        "hour_sin",
+        "hour_cos",
+        "doy_sin",
+        "doy_cos",
+        "month_sin",
+        "month_cos",
+        "power_lag_1h",
+        "power_lag_2h",
+        "power_lag_24h",
+        "power_lag_48h",
+        "radiation_lag_1h",
+        "poa_lag_1h",
+        "module_temp_lag_1h",
+        "rolling_mean_3h",
+        "rolling_std_6h",
+        "rolling_max_24h"
+      ],
+      "shap_path": "artifacts/shap/antalya_xgboost_shap.npz",
+      "figures": {
+        "summary": "artifacts/figures/antalya_xgboost_shap_summary.png",
+        "bar": "artifacts/figures/antalya_xgboost_shap_bar.png",
+        "waterfall": "artifacts/figures/antalya_xgboost_shap_waterfall.png"
+      }
+    },
+    "LSTM": {
+      "run_id": 21,
+      "model_family": "deep_learning",
+      "artifact_path": "artifacts/models/antalya/lstm.pt",
+      "feature_names": [
+        "shortwave_radiation",
+        "direct_normal_irradiance",
+        "diffuse_radiation",
+        "temperature_2m",
+        "relative_humidity",
+        "cloud_cover",
+        "wind_speed",
+        "cos_zenith",
+        "extraterrestrial_horizontal",
+        "clearness_index",
+        "hour_sin",
+        "hour_cos",
+        "doy_sin",
+        "doy_cos",
+        "month_sin",
+        "month_cos",
+        "power_lag_1h",
+        "power_lag_24h"
+      ],
+      "scaler_path": "artifacts/models/antalya/lstm_scaler.joblib"
+    },
+    "GRU": {
+      "run_id": 22,
+      "model_family": "deep_learning",
+      "artifact_path": "artifacts/models/antalya/gru.pt",
+      "feature_names": [
+        "shortwave_radiation",
+        "direct_normal_irradiance",
+        "diffuse_radiation",
+        "temperature_2m",
+        "relative_humidity",
+        "cloud_cover",
+        "wind_speed",
+        "cos_zenith",
+        "extraterrestrial_horizontal",
+        "clearness_index",
+        "hour_sin",
+        "hour_cos",
+        "doy_sin",
+        "doy_cos",
+        "month_sin",
+        "month_cos",
+        "power_lag_1h",
+        "power_lag_24h"
+      ],
+      "scaler_path": "artifacts/models/antalya/gru_scaler.joblib"
+    }
+  }
+}
